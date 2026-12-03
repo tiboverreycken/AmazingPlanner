@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 process.env.TZ = 'Europe/Luxembourg';
 
 export default defineConfig({
+  base: process.env.GITHUB_ACTIONS === 'true' ? '/AmazingPlanner/' : '/',
   plugins: [react()],
   server: { port: 5173, strictPort: true },
   preview: { port: 5173, strictPort: true },
