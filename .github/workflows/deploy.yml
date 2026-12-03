@@ -31,6 +31,9 @@ jobs:
         run: npm ci
       - name: Build project
         run: npm run build
+        env:
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
+          VITE_PLANNING_CALENDAR_NAME: ${{ vars.VITE_PLANNING_CALENDAR_NAME }}
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
