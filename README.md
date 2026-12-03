@@ -5,5 +5,5 @@ Planner
 
 Accessible at https://tiboverreycken.github.io/AmazingPlanner/
 
-https://raw.githubusercontent.com/klanting/AmazingPlanner/main/images/example.png
+![](https://raw.githubusercontent.com/klanting/AmazingPlanner/main/images/example.png)
 
