@@ -1,4 +1,9 @@
-# Planner
+Planner
 
-- Ongoing vibecoded planner that I use to schedule my work more efficiently than google calendar.
-- Synced to google calendar (as backend)
+* Ongoing vibecoded planner, I use to schedule my work more efficiently than Google Calendar.
+* Synced to Google Calendar (as backend)
+
+Accessible at https://tiboverreycken.github.io/AmazingPlanner/
+
+https://raw.githubusercontent.com/klanting/AmazingPlanner/main/images/example.png
+
