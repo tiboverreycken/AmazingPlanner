@@ -14,6 +14,8 @@ export interface DragGeometry {
   hourPx: number;
   /** Snap grid in minutes. */
   slot: number;
+  /** Viewport y where the scrolled time grid becomes visible (below the sticky header rows). */
+  visibleTop?: number;
 }
 
 export const snap = (minutes: number, slot: number) => Math.round(minutes / slot) * slot;
@@ -53,8 +55,9 @@ export function moveTarget(
   if (!g.cols.length) return null;
   const dayIndex = columnAt(clientX, g.cols);
   const col = g.cols[dayIndex];
-  if (requireInside && clientY < col.top) return null;
-  const latest = Math.max(g.minMin, g.maxMin - durationMin);
+  if (requireInside && clientY < Math.max(col.top, g.visibleTop ?? -Infinity)) return null;
+  // When the grid reaches midnight an item may start in the last slot and run into the next day.
+  const latest = g.maxMin >= 1440 ? Math.max(g.minMin, 1440 - g.slot) : Math.max(g.minMin, g.maxMin - durationMin);
   const startMin = Math.min(latest, Math.max(g.minMin, snap(minuteAt(clientY, col, g) - grabOffsetMin, g.slot)));
   return { dayIndex, startMin };
 }

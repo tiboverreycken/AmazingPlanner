@@ -34,6 +34,17 @@ describe('drag geometry', () => {
     expect(moveTarget(g, 60, y(22, 50), 60, 0)).toEqual({ dayIndex: 0, startMin: 22 * 60 });
   });
 
+  it('lets an item run past midnight when the grid shows the whole day', () => {
+    const day = { ...g, minMin: 0, maxMin: 1440, cols: g.cols.map((c) => ({ ...c, top: 200 - 8 * 60 })) };
+    expect(moveTarget(day, 60, y(23, 30), 60, 0)).toEqual({ dayIndex: 0, startMin: 23 * 60 + 30 });
+    expect(moveTarget(day, 60, y(23, 59) + 60, 60, 0)).toEqual({ dayIndex: 0, startMin: 23 * 60 + 45 });
+    expect(moveTarget(day, 60, y(5), 60, 0)).toEqual({ dayIndex: 0, startMin: 5 * 60 });
+  });
+
+  it('snaps to 5 minutes when asked', () => {
+    expect(moveTarget({ ...g, slot: 5 }, 260, y(14, 27), 60, 20)).toEqual({ dayIndex: 2, startMin: 14 * 60 + 5 });
+  });
+
   it('requires the pointer over the grid for unscheduled items', () => {
     expect(moveTarget(g, 60, 150, 60, 0, true)).toBeNull();
     expect(moveTarget(g, 60, y(9), 60, 0, true)).toEqual({ dayIndex: 0, startMin: 9 * 60 });

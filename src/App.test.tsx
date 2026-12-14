@@ -275,15 +275,17 @@ describe('app', () => {
 
   describe('week view: drag, resize & pin', () => {
     // Lay out the 7 day columns: 100px wide from x=60, grid body starts at y=300.
-    // The grid shows 08:00-23:00 (working hours), 46px per hour.
+    // The grid shows the whole day (00:00-24:00), 46px per hour.
     const HOUR = 46;
     const mockColumns = () => {
       for (let i = 0; i < 7; i++) {
         const col = screen.getByTestId(`day-${i}`);
-        col.getBoundingClientRect = () => ({ left: 60 + i * 100, right: 160 + i * 100, top: 300, bottom: 300 + 15 * HOUR, width: 100, height: 15 * HOUR, x: 60 + i * 100, y: 300, toJSON: () => ({}) }) as DOMRect;
+        col.getBoundingClientRect = () => ({ left: 60 + i * 100, right: 160 + i * 100, top: 300, bottom: 300 + 24 * HOUR, width: 100, height: 24 * HOUR, x: 60 + i * 100, y: 300, toJSON: () => ({}) }) as DOMRect;
       }
+      // the "next week" drop strip right of Sunday
+      screen.getByTestId('day-next').getBoundingClientRect = () => ({ left: 760, right: 778, top: 300, bottom: 300 + 24 * HOUR, width: 18, height: 24 * HOUR, x: 760, y: 300, toJSON: () => ({}) }) as DOMRect;
     };
-    const yFor = (minutes: number) => 300 + ((minutes - 8 * 60) / 60) * HOUR;
+    const yFor = (minutes: number) => 300 + (minutes / 60) * HOUR;
     /** A week in the future, so nothing is affected by "now". */
     const nextWeekMonday = () => {
       const d = startOfDay(new Date());
@@ -317,6 +319,52 @@ describe('app', () => {
       expect(await screen.findByText(/moved to .* and pinned/)).toBeInTheDocument();
       // no editor opened by the drag
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('dropping on the strip right of Sunday moves the item to next week', async () => {
+      const { id, block, monday } = await setupWeek();
+      fireEvent.pointerDown(block, { clientX: 100, clientY: yFor(10 * 60 + 10), button: 0, pointerId: 1 });
+      fireEvent.pointerMove(block, { clientX: 768, clientY: yFor(14 * 60 + 40), pointerId: 1 });
+      expect(screen.getByTestId('drag-ghost')).toHaveTextContent('14:30–15:30');
+      expect(screen.getByTestId('day-next')).toHaveClass('over');
+      fireEvent.pointerUp(block, { clientX: 768, clientY: yFor(14 * 60 + 40), pointerId: 1 });
+      await waitFor(() => {
+        const e = api.event(planning(), id)!;
+        expect(new Date(e.start!.dateTime!)).toEqual(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 7, 14, 30));
+      });
+    });
+
+    it('the snap picker switches dragging to 5 minute steps', async () => {
+      const { user, id, block, monday } = await setupWeek();
+      await user.click(screen.getByRole('radio', { name: '5m' }));
+      mockColumns();
+      fireEvent.pointerDown(block, { clientX: 100, clientY: yFor(10 * 60 + 10), button: 0, pointerId: 1 });
+      fireEvent.pointerMove(block, { clientX: 100, clientY: yFor(14 * 60 + 47), pointerId: 1 });
+      expect(screen.getByTestId('drag-ghost')).toHaveTextContent('14:35–15:35');
+      fireEvent.pointerUp(block, { clientX: 100, clientY: yFor(14 * 60 + 47), pointerId: 1 });
+      await waitFor(() => {
+        const e = api.event(planning(), id)!;
+        expect(new Date(e.start!.dateTime!)).toEqual(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate(), 14, 35));
+      });
+      expect(localStorage.getItem('planner.dragSnap')).toBe('5');
+      localStorage.removeItem('planner.dragSnap');
+    });
+
+    it('items outside the working hours and across midnight can still be dragged', async () => {
+      const user = await renderApp();
+      const monday = nextWeekMonday();
+      const at = (d: number, h: number, m = 0) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + d, h, m);
+      const id = await act(() => service.saveTask({ title: 'Night shift', durationMin: 90, fixedStart: at(0, 23, 30) }));
+      await user.click(screen.getByRole('button', { name: 'Next week' }));
+      const pieces = await screen.findAllByRole('button', { name: /^Night shift,/ });
+      expect(pieces).toHaveLength(2); // Mon 23:30-24:00 and Tue 00:00-01:00
+      mockColumns();
+      // grab the Tuesday part (00:30 there = 60 min after the start) and drop it on Tuesday 06:30
+      fireEvent.pointerDown(pieces[1], { clientX: 200, clientY: yFor(30), button: 0, pointerId: 1 });
+      fireEvent.pointerMove(pieces[1], { clientX: 200, clientY: yFor(6 * 60 + 30), pointerId: 1 });
+      expect(screen.getByTestId('drag-ghost')).toHaveTextContent('05:30–07:00');
+      fireEvent.pointerUp(pieces[1], { clientX: 200, clientY: yFor(6 * 60 + 30), pointerId: 1 });
+      await waitFor(() => expect(new Date(api.event(planning(), id)!.start!.dateTime!)).toEqual(at(1, 5, 30)));
     });
 
     it('a click without movement still opens the editor', async () => {

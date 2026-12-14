@@ -9,7 +9,7 @@ import { PROP, slotSignature } from './model';
 import { type Interval, clip, intersect, normalize, overlaps } from './intervals';
 import { effectiveUrgent, rankOf } from './priority';
 import { type Demand, expandRoutine } from './routines';
-import { type FixedBlock, type SchedItem, solve } from './scheduler';
+import { type FixedBlock, type SchedItem, footprint, solve } from './scheduler';
 import {
   parseDescription, serializeOccurrence, serializeRoutine, serializeTask, snapshot,
 } from './metadata';
@@ -331,8 +331,26 @@ export function computePlan(model: Model, events: Map<string, GEvent>, ctx: Plan
   const solution = solve({ slotMinutes: slotMin, bufferMinutes: settings.bufferMinutes, fixed, items });
 
   const taskById = new Map(liveTasks.map((t) => [t.id, t]));
+  // Everything that holds time after solving: a routine session without a free slot is still planned,
+  // where it overlaps the least, and reported as a conflict instead of silently disappearing.
+  const taken: Interval[] = [...fixed.map((f) => ({ start: f.start, end: f.end }))];
   for (const item of items) {
-    const p = solution.placements.get(item.id) ?? null;
+    const p = solution.placements.get(item.id);
+    if (p) taken.push(footprint(item, p.start, p.end));
+  }
+  for (const item of items) {
+    let p = solution.placements.get(item.id) ?? null;
+    let forced = false;
+    const dmForced = !p ? demandById.get(item.id) : undefined;
+    if (dmForced) {
+      const ex = occById.get(item.id);
+      const start = fallbackStart(item, taken, slotMin, ex && !ex.placeholder ? ex.start.getTime() : null);
+      if (start != null) {
+        p = { start, end: start + item.durationMs, late: false, softLate: false };
+        taken.push(footprint(item, p.start, p.end));
+        forced = true;
+      }
+    }
     const slot = p ? { start: new Date(p.start), end: new Date(p.end) } : null;
     const task = taskById.get(item.id);
     if (task) {
@@ -354,6 +372,13 @@ export function computePlan(model: Model, events: Map<string, GEvent>, ctx: Plan
       if (!slot) {
         issues.push({ kind: 'unplaced', itemId: dm.routine.id, message: `Couldn't fit “${dm.routine.title}” (${dm.demand.periodLabel}, session ${dm.demand.index + 1} of ${dm.routine.meta.timesPerPeriod})` });
       } else {
+        if (forced) {
+          issues.push({
+            kind: 'conflict',
+            itemId: item.id,
+            message: `“${dm.routine.title}” (${humanDateTime(slot.start, now)}) has no free slot left (${dm.demand.periodLabel}) – planned anyway, overlapping other items`,
+          });
+        }
         const ex = occById.get(item.id);
         if (ex && !ex.placeholder && ex.start.getTime() !== slot.start.getTime()) {
           moves.push(`Moved “${dm.routine.title}” session: ${humanDateTime(ex.start, now)} → ${humanDateTime(slot.start, now)}`);
@@ -404,6 +429,40 @@ export function computePlan(model: Model, events: Map<string, GEvent>, ctx: Plan
 function keepOldSession(o: Occurrence, r: Routine | undefined): boolean {
   if (!r || r.deleted || r.meta.paused || o.placeholder) return false;
   return o.meta.locked;
+}
+
+/**
+ * Start for an item the solver could not place: the allowed start (snapped to the slot grid, or one
+ * of its exact starts) whose footprint overlaps `taken` the least. Ties keep `prefer` (where the
+ * session already is), then the earliest. null when the item has no allowed window at all.
+ */
+export function fallbackStart(item: SchedItem, taken: Interval[], slotMin: number, prefer: number | null): number | null {
+  const dur = item.durationMs;
+  const fits = (s: number) => fitsWindows(item.allowed, s, s + dur);
+  let cands: number[] = (item.exactStarts ?? []).filter(fits);
+  if (!item.exactStarts?.length) {
+    for (const w of item.allowed) {
+      for (let s = ceilTo(w.start, slotMin); s + dur <= w.end; s += slotMin * MINUTE) cands.push(s);
+    }
+  }
+  if (prefer != null && fits(prefer) && !cands.includes(prefer)) cands.push(prefer);
+  if (!cands.length) return null;
+  cands = [...new Set(cands)].sort((a, b) => a - b);
+  const lo = cands[0] - (item.marginBeforeMs ?? 0);
+  const hi = cands[cands.length - 1] + dur + (item.marginAfterMs ?? 0);
+  const near = taken.filter((t) => t.end > lo && t.start < hi);
+  let best: number | null = null;
+  let bestScore = Infinity;
+  for (const s of cands) {
+    const f = footprint(item, s, s + dur);
+    let score = 0;
+    for (const t of near) score += Math.max(0, Math.min(f.end, t.end) - Math.max(f.start, t.start));
+    if (score < bestScore || (score === bestScore && s === prefer)) {
+      best = s;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 /** True when [start, end) lies completely inside the (normalized) windows. */

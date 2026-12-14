@@ -434,6 +434,24 @@ describe('routines', () => {
     expect(s).toHaveLength(34);
   });
 
+  it('a session that has no free slot left stays on its day and is reported as a conflict', async () => {
+    await svc.saveRoutine({ title: 'Stretch', meta: routine({ repeat: 'daily', durationMin: 30, window: { start: 6 * 60 + 30, end: 8 * 60 } }) });
+    const before = sessions().length;
+    // Something fixed fills the whole window on Thursday.
+    await svc.saveTask({ title: 'Early train', durationMin: 90, fixedStart: T(3, 6, 30) });
+    const s = sessions();
+    expect(s).toHaveLength(before);
+    expect(s.map((e) => startOf(e))).toContainEqual(T(3, 6, 30));
+    const thursday = s.find((e) => startOf(e)!.getTime() === T(3, 6, 30).getTime())!;
+    expect(thursday.summary).toBe('Stretch');
+    const conflict = issues('conflict').find((i) => i.itemId === thursday.id);
+    expect(conflict?.message).toContain('Stretch');
+    expect(issues('unplaced')).toHaveLength(0);
+    // Once the time is free again the conflict is gone.
+    await svc.saveTask({ id: byTitle('Early train')!.id, title: 'Early train', durationMin: 30, fixedStart: T(3, 7, 30) });
+    expect(issues('conflict')).toHaveLength(0);
+  });
+
   it('sessions and tasks share the calendar by priority', async () => {
     await svc.saveRoutine({ title: 'Run', meta: routine({ timesPerPeriod: 1, important: true }) });
     await svc.saveTask({ title: 'Chore', durationMin: 60 });

@@ -25,9 +25,9 @@ function rangeDates(id: RangeId, now: Date): { from: Date; to: Date } {
 
 const pct = (x: number | null) => (x == null ? '–' : `${Math.round(x * 100)}%`);
 const hoursTick = (h: number) => `${h}h`;
-/** Diverging pair: more time than planned (warm) vs less (cool). */
-const OVER = '#ec4647';
-const UNDER = '#257de0';
+/** Diverging pair: + more time than planned (green) vs − less (red). */
+const OVER = '#2f9e55';
+const UNDER = '#ec4647';
 const signedPct = (x: number | null) => (x == null ? '–' : x === 0 ? '±0%' : `${x > 0 ? '+' : '−'}${Math.round(Math.abs(x) * 100)}%`);
 const signedMin = (m: number) => (m === 0 ? '±0' : `${m > 0 ? '+' : '−'}${formatHours(Math.abs(m))}`);
 const minutesTick = (m: number) => (m >= 60 && m % 30 === 0 ? formatHours(m) : `${Math.round(m)}m`);
@@ -244,6 +244,129 @@ function EstimatesSection({ a, grainNoun }: { a: Analytics; grainNoun: string })
   );
 }
 
+const SPENT_FILTER_KEY = 'planner.spentFilter';
+
+function readSpentFilter(): Partial<Record<GroupBy, string[]>> {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPENT_FILTER_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Partial<Record<GroupBy, string[]>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Time really spent (duration ± logged compensation) per day / period, filterable to some categories. */
+function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
+  const [filters, setFilters] = useState(readSpentFilter);
+  useEffect(() => localStorage.setItem(SPENT_FILTER_KEY, JSON.stringify(filters)), [filters]);
+  const cats = a.categories.filter((c) => c.count > 0);
+  const picked = (filters[a.groupBy] ?? []).filter((k) => cats.some((c) => c.key === k));
+  const shown = picked.length ? cats.filter((c) => picked.includes(c.key)) : cats;
+  const keys = shown.map((c) => c.key);
+  const setPicked = (next: string[]) => setFilters((f) => ({ ...f, [a.groupBy]: next }));
+  const toggle = (k: string) => setPicked(picked.includes(k) ? picked.filter((x) => x !== k) : [...picked, k]);
+
+  const sumOf = (rec: Record<string, number>) => keys.reduce((t, k) => t + (rec[k] ?? 0), 0);
+  const total = shown.reduce((t, c) => t + c.spent, 0);
+  const planned = shown.reduce((t, c) => t + c.minutes, 0);
+  const perDay = a.dailySpent.map((d) => ({ day: d.day, min: sumOf(d.spent) }));
+  const active = perDay.filter((d) => d.min > 0);
+  const busiest = active.reduce<{ day: Date; min: number } | null>((b, d) => (!b || d.min > b.min ? d : b), null);
+  const what = a.groupBy === 'label' ? 'labels' : a.groupBy === 'priority' ? 'priorities' : 'types';
+
+  const columns: Column[] = a.buckets.map((b) => ({
+    key: String(b.start.getTime()),
+    label: b.label,
+    segments: shown.map((c) => ({ key: c.key, name: c.name, color: c.color, value: (b.spent[c.key] ?? 0) / 60 })),
+    tooltip: (
+      <>
+        <strong>{a.grain === 'day' ? humanDate(b.start) : a.grain === 'week' ? `Week of ${humanDate(b.start)}` : b.label}</strong>
+        <span>{formatHours(sumOf(b.spent))} spent</span>
+        {shown
+          .filter((c) => (b.spent[c.key] ?? 0) > 0)
+          .map((c) => (
+            <span key={c.key} className="tip-row">
+              <span className="swatch-dot" style={{ background: c.color }} aria-hidden />
+              {c.name}: {formatHours(b.spent[c.key])}
+            </span>
+          ))}
+      </>
+    ),
+  }));
+
+  return (
+    <section className="card chart-card wide spent" aria-label="Time spent">
+      <h3>Time spent per {grainNoun}</h3>
+      <div className="spent-filter" role="group" aria-label={`Only count these ${what}`}>
+        <button type="button" className={`chip ${picked.length === 0 ? 'active' : ''}`} aria-pressed={picked.length === 0} onClick={() => setPicked([])}>
+          All
+        </button>
+        {cats.map((c) => (
+          <button
+            type="button"
+            key={c.key}
+            className={`label-chip selectable ${picked.includes(c.key) ? 'selected' : ''}`}
+            style={{ ['--c' as string]: c.color }}
+            aria-pressed={picked.includes(c.key)}
+            onClick={() => toggle(c.key)}
+          >
+            {c.name}
+          </button>
+        ))}
+      </div>
+      <div className="stat-tiles">
+        <StatTile
+          label={picked.length ? `Spent on ${picked.length === 1 ? shown[0]?.name : `${picked.length} ${what}`}` : 'Time spent'}
+          value={formatHours(total)}
+          sub={
+            <>
+              <span className={total > planned ? 'tl-more' : total < planned ? 'tl-less' : ''}>{signedMin(total - planned)}</span> vs {formatHours(planned)} planned
+            </>
+          }
+        />
+        <StatTile label="Per day" value={active.length ? formatHours(Math.round(total / active.length)) : '–'} sub={`average over ${active.length} day${active.length === 1 ? '' : 's'} with something`} />
+        <StatTile label="Most in one day" value={busiest ? formatHours(busiest.min) : '–'} sub={busiest ? humanDate(busiest.day) : undefined} />
+      </div>
+      <Legend items={shown} />
+      {total === 0 ? (
+        <p className="muted small">Nothing spent on {picked.length ? 'these' : 'any'} {what} in this period.</p>
+      ) : (
+        <ColumnChart columns={columns} formatTick={hoursTick} ariaLabel={`Hours spent per ${grainNoun}`} />
+      )}
+      <details className="table-view">
+        <summary>Show per day</summary>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Day</th>
+                {shown.map((c) => (
+                  <th key={c.key}>{c.name}</th>
+                ))}
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {a.dailySpent
+                .filter((d) => sumOf(d.spent) > 0)
+                .map((d) => (
+                  <tr key={d.day.getTime()}>
+                    <td>{humanDate(d.day)}</td>
+                    {shown.map((c) => (
+                      <td key={c.key}>{d.spent[c.key] ? formatHours(d.spent[c.key]) : ''}</td>
+                    ))}
+                    <td>{formatHours(sumOf(d.spent))}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p className="hint">Time spent = each item's duration, plus or minus the time you logged for it. Pick {what} above to count only those.</p>
+    </section>
+  );
+}
+
 export function AnalyticsView() {
   const { service, now } = useCtx();
   const state = usePlannerState();
@@ -400,6 +523,8 @@ export function AnalyticsView() {
           </div>
 
           <div className="analytics-grid">
+            <SpentSection a={a} grainNoun={grainNoun} />
+
             <EstimatesSection a={a} grainNoun={grainNoun} />
 
             <section className="card chart-card wide" aria-label="Time over time">

@@ -38,6 +38,13 @@ interface Block {
 
 type CalMode = 'week' | 'day';
 const MODE_KEY = 'planner.calMode';
+/** Drag snap interval (minutes), a view preference kept in this browser. */
+const SNAP_KEY = 'planner.dragSnap';
+const SNAPS = ['5', '10', '15'] as const;
+type SnapId = (typeof SNAPS)[number];
+/** The grid always shows the whole day; it opens scrolled to your working hours. */
+const minMin = 0;
+const maxMin = 24 * 60;
 
 interface AllDay {
   key: string;
@@ -171,6 +178,11 @@ export function WeekView() {
   useEffect(() => localStorage.setItem(MODE_KEY, mode), [mode]);
   /** The day shown (day view) / a day inside the week shown (week view). */
   const [anchor, setAnchor] = useState(() => startOfDay(now));
+  const [snapMin, setSnapMin] = useState<number>(() => {
+    const v = Number(localStorage.getItem(SNAP_KEY));
+    return [5, 10, 15].includes(v) ? v : 15;
+  });
+  useEffect(() => localStorage.setItem(SNAP_KEY, String(snapMin)), [snapMin]);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [pending, setPending] = useState<Ghost | null>(null);
   /** Item whose block or commute band is hovered: both light up so it's clear they belong together. */
@@ -178,17 +190,23 @@ export function WeekView() {
   const dragRef = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
   const colRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const scrollRaf = useRef<number | null>(null);
   const { settings, model, issues } = state;
   const isDay = mode === 'day';
   const weekStart = isDay ? anchor : startOfWeek(anchor, settings.weekStartsOn);
   const days = Array.from({ length: isDay ? 1 : 7 }, (_, i) => addDays(weekStart, i));
   const weekEnd = addDays(weekStart, days.length).getTime();
+  /** Drop targets: the days shown plus a narrow strip for the next day / next week's first day. */
+  const dropDays = [...days, addDays(weekStart, days.length)];
+  const nextIndex = days.length;
   const onCurrent = isDay ? dayNumber(anchor) === dayNumber(now) : startOfWeek(now, settings.weekStartsOn).getTime() === weekStart.getTime();
   const step = (dir: number) => setAnchor((a) => addDays(a, dir * (isDay ? 1 : 7)));
   const items = useMemo(() => planItems(model), [model]);
   const dayTotals = useMemo(() => energyPerDay(items, weekStart, days.length), [items, weekStart.getTime(), days.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { byDay, allDay, minMin, maxMin } = useMemo(() => {
+  const { byDay, allDay, focusMin } = useMemo(() => {
     const flags = new Map<string, Block['flag']>();
     for (const i of issues) {
       if (!i.itemId) continue;
@@ -296,30 +314,29 @@ export function WeekView() {
         });
     });
 
-    let minMin = 24 * 60;
-    let maxMin = 0;
-    for (const h of settings.workingHours) {
-      if (!h.enabled) continue;
-      minMin = Math.min(minMin, h.start);
-      maxMin = Math.max(maxMin, h.end);
-    }
+    // Where the grid opens: the earliest working hour, or an earlier item of this week.
+    let focusMin = 24 * 60;
+    for (const h of settings.workingHours) if (h.enabled) focusMin = Math.min(focusMin, h.start);
     byDay.forEach((list, i) => {
       for (const b of list) {
         if (b.kind === 'busy') continue;
-        const ds = days[i].getTime();
-        minMin = Math.min(minMin, oStart(b) === ds ? 0 : minutesOfDay(oStart(b)));
-        maxMin = Math.max(maxMin, oEnd(b) >= addDays(days[i], 1).getTime() ? 1440 : minutesOfDay(oEnd(b)));
+        focusMin = Math.min(focusMin, oStart(b) === days[i].getTime() ? 0 : minutesOfDay(oStart(b)));
       }
     });
-    if (minMin >= maxMin) {
-      minMin = 8 * 60;
-      maxMin = 22 * 60;
-    }
-    minMin = Math.floor(minMin / 60) * 60;
-    maxMin = Math.ceil(maxMin / 60) * 60;
-    return { byDay, allDay, minMin, maxMin };
+    if (focusMin >= 24 * 60) focusMin = 8 * 60;
+    return { byDay, allDay, focusMin: Math.floor(focusMin / 60) * 60 };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, settings, issues, state.extraBusy, weekStart.getTime(), days.length, now]);
+
+  // Open scrolled to the working hours (on first show and when the week/day or mode changes).
+  useEffect(() => {
+    const el = gridRef.current;
+    if (el) el.scrollTop = Math.max(0, ((focusMin - minMin) / 60) * HOUR_PX - 6);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, weekStart.getTime()]);
+  useEffect(() => () => {
+    if (scrollRaf.current != null) cancelAnimationFrame(scrollRaf.current);
+  }, []);
 
   const hours = Array.from({ length: (maxMin - minMin) / 60 }, (_, i) => minMin / 60 + i);
   const height = ((maxMin - minMin) / 60) * HOUR_PX;
@@ -328,15 +345,17 @@ export function WeekView() {
   const freezeHours = Math.round((settings.freezeMinutes / 60) * 10) / 10;
 
   // ------------------------------------------------------------ drag & drop
+  // Measured on every move: the grid may scroll while dragging.
   const geometry = (): DragGeometry => ({
-    cols: colRefs.current.map((el) => {
+    cols: colRefs.current.slice(0, dropDays.length).map((el) => {
       const r = el?.getBoundingClientRect();
       return { left: r?.left ?? 0, right: r?.right ?? 0, top: r?.top ?? 0 };
     }),
     minMin,
     maxMin,
     hourPx: HOUR_PX,
-    slot: settings.slotMinutes,
+    slot: snapMin,
+    visibleTop: gridRef.current?.querySelector('.wk-allday')?.getBoundingClientRect().bottom,
   });
 
   const startDrag = (
@@ -381,31 +400,69 @@ export function WeekView() {
     setDrag(d);
   };
 
-  const onDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+  const retarget = (x: number, y: number) => {
     const d = dragRef.current;
     if (!d) return;
-    const moved = d.moved || Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 4;
-    if (!moved) return;
+    const g = geometry();
     let next: Drag;
     if (d.mode === 'move') {
-      const t = moveTarget(d.geometry, e.clientX, e.clientY, d.durationMin, d.grabOffsetMin, d.fromAllDay);
-      next = t ? { ...d, moved, dayIndex: t.dayIndex, startMin: t.startMin, endMin: t.startMin + d.durationMin } : { ...d, moved, dayIndex: -1 };
+      const t = moveTarget(g, x, y, d.durationMin, d.grabOffsetMin, d.fromAllDay);
+      next = t ? { ...d, geometry: g, dayIndex: t.dayIndex, startMin: t.startMin, endMin: t.startMin + d.durationMin } : { ...d, geometry: g, dayIndex: -1 };
     } else {
-      next = { ...d, moved, endMin: resizeTarget(d.geometry, e.clientY, d.dayIndex, d.startMin) };
+      next = { ...d, geometry: g, endMin: resizeTarget(g, y, d.dayIndex, d.startMin) };
     }
     dragRef.current = next;
     setDrag(next);
   };
 
+  /** While the pointer is near the top / bottom edge of the grid, keep scrolling it. */
+  const autoScroll = () => {
+    scrollRaf.current = null;
+    const d = dragRef.current;
+    const p = pointerRef.current;
+    const el = gridRef.current;
+    if (!d || !d.moved || !p || !el) return;
+    if (d.fromAllDay && d.dayIndex < 0) return; // still in the all-day row
+    const r = el.getBoundingClientRect();
+    if (r.height <= 0) return;
+    const top = el.querySelector('.wk-allday')?.getBoundingClientRect().bottom ?? r.top;
+    const EDGE = 36;
+    let dy = 0;
+    if (p.y < top + EDGE) dy = -Math.min(18, Math.ceil((top + EDGE - p.y) / 3));
+    else if (p.y > r.bottom - EDGE) dy = Math.min(18, Math.ceil((p.y - (r.bottom - EDGE)) / 3));
+    if (!dy) return;
+    const before = el.scrollTop;
+    el.scrollTop = before + dy;
+    if (el.scrollTop === before) return;
+    retarget(p.x, p.y);
+    scrollRaf.current = requestAnimationFrame(autoScroll);
+  };
+
+  const onDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const moved = d.moved || Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 4;
+    if (!moved) return;
+    dragRef.current = { ...d, moved };
+    pointerRef.current = { x: e.clientX, y: e.clientY };
+    retarget(e.clientX, e.clientY);
+    if (scrollRaf.current == null && typeof requestAnimationFrame === 'function') scrollRaf.current = requestAnimationFrame(autoScroll);
+  };
+
   const endDrag = (commit: boolean) => {
     const d = dragRef.current;
     dragRef.current = null;
+    pointerRef.current = null;
+    if (scrollRaf.current != null) {
+      cancelAnimationFrame(scrollRaf.current);
+      scrollRaf.current = null;
+    }
     setDrag(null);
     if (!d || !d.moved) return;
     suppressClick.current = true;
     window.setTimeout(() => (suppressClick.current = false), 100);
     if (!commit || d.dayIndex < 0) return;
-    const day = days[d.dayIndex];
+    const day = dropDays[d.dayIndex];
     const start = atMinutes(day, d.startMin);
     const end = atMinutes(day, d.endMin);
     const ghost: Ghost = { key: d.key, title: d.title, color: d.color, dayIndex: d.dayIndex, startMin: d.startMin, endMin: d.endMin, commuteBeforeMin: d.commuteBeforeMin, commuteAfterMin: d.commuteAfterMin };
@@ -456,24 +513,31 @@ export function WeekView() {
   const renderGhost = (dayIndex: number) => {
     if (!activeGhost || activeGhost.dayIndex !== dayIndex) return null;
     const top = ((activeGhost.startMin - minMin) / 60) * HOUR_PX;
-    const h = Math.max(14, ((activeGhost.endMin - activeGhost.startMin) / 60) * HOUR_PX - 2);
+    const h = Math.max(14, ((Math.min(activeGhost.endMin, maxMin) - activeGhost.startMin) / 60) * HOUR_PX - 2);
     const cb = activeGhost.commuteBeforeMin;
     const ca = activeGhost.commuteAfterMin;
+    const day = dropDays[dayIndex];
+    const toNext = dayIndex === nextIndex;
+    const hm = (m: number) => (m > 1440 ? `${formatHM(m - 1440)} (+1 day)` : formatHM(m));
     const bandStyle = (fromMin: number, toMin: number) => {
       const t = ((Math.max(fromMin, minMin) - minMin) / 60) * HOUR_PX;
       return { top: t, height: Math.max(0, ((Math.min(toMin, maxMin) - minMin) / 60) * HOUR_PX - t), ['--c' as string]: activeGhost.color };
     };
     return (
       <>
-        {cb > 0 && <div className="wk-commute ghost before" style={bandStyle(activeGhost.startMin - cb, activeGhost.startMin)} aria-hidden />}
-        <div className={`wk-ghost ${pending && !drag ? 'saving' : ''}`} style={{ top, height: h, ['--c' as string]: activeGhost.color }} data-testid="drag-ghost">
-          <span className="blk-title">{activeGhost.title}</span>
+        {cb > 0 && <div className={`wk-commute ghost before ${toNext ? 'to-next' : ''}`} style={bandStyle(activeGhost.startMin - cb, activeGhost.startMin)} aria-hidden />}
+        <div className={`wk-ghost ${pending && !drag ? 'saving' : ''} ${toNext ? 'to-next' : ''}`} style={{ top, height: h, ['--c' as string]: activeGhost.color }} data-testid="drag-ghost">
+          <span className="blk-title">
+            {toNext && '→ '}
+            {activeGhost.title}
+          </span>
           <span className="blk-time">
-            {WEEKDAYS_SHORT[days[dayIndex].getDay()]} {formatHM(activeGhost.startMin)}–{formatHM(Math.min(activeGhost.endMin, 1440))} · {formatDuration(activeGhost.endMin - activeGhost.startMin)}
-            {(cb > 0 || ca > 0) && ` · 🚗 leave ${formatHM(Math.max(0, activeGhost.startMin - cb))}, back ${formatHM(Math.min(1440, activeGhost.endMin + ca))}`}
+            {WEEKDAYS_SHORT[day.getDay()]} {toNext && `${day.getDate()} `}
+            {formatHM(activeGhost.startMin)}–{hm(activeGhost.endMin)} · {formatDuration(activeGhost.endMin - activeGhost.startMin)}
+            {(cb > 0 || ca > 0) && ` · 🚗 leave ${formatHM(Math.max(0, activeGhost.startMin - cb))}, back ${hm(activeGhost.endMin + ca)}`}
           </span>
         </div>
-        {ca > 0 && <div className="wk-commute ghost after" style={bandStyle(activeGhost.endMin, activeGhost.endMin + ca)} aria-hidden />}
+        {ca > 0 && <div className={`wk-commute ghost after ${toNext ? 'to-next' : ''}`} style={bandStyle(activeGhost.endMin, activeGhost.endMin + ca)} aria-hidden />}
       </>
     );
   };
@@ -505,6 +569,15 @@ export function WeekView() {
           </h2>
         </div>
         <div className="legend">
+          <span className="snap-pick" title="Dragging and resizing snap to this interval">
+            Snap
+            <Segmented<SnapId>
+              ariaLabel="Drag snap interval"
+              value={String(snapMin) as SnapId}
+              onChange={(v) => setSnapMin(Number(v))}
+              options={SNAPS.map((v) => ({ value: v, label: `${v}m` }))}
+            />
+          </span>
           <span>📌 pin a planned item</span>
           <span>🔒 pinned / fixed</span>
           <span>🔁 routine</span>
@@ -512,13 +585,15 @@ export function WeekView() {
         </div>
       </div>
       <p className="week-help hint">
-        Drag an item to move it (it gets pinned there), drag its bottom edge to change its length, drag a ⚠ unscheduled item into the grid to place it.
+        Drag an item to move it (it gets pinned there), drag its bottom edge to change its length, drag a ⚠ unscheduled item into the grid to place it. Drop on the
+        strip at the right edge to move it to {isDay ? 'the next day' : 'next week'}.
         {settings.freezeMinutes > 0 && ` Planner never reshuffles anything starting within the next ${freezeHours} h on its own – your own edits always apply.`} Double-click an empty spot to add a fixed task.
       </p>
       <div className={isDay ? 'day-layout' : undefined}>
       <div
+        ref={gridRef}
         className={`week-grid ${isDay ? 'single' : ''} ${drag?.moved ? 'dragging-active' : ''}`}
-        style={{ ['--hour' as string]: `${HOUR_PX}px`, gridTemplateColumns: `52px repeat(${days.length}, minmax(92px, 1fr))` }}
+        style={{ ['--hour' as string]: `${HOUR_PX}px`, gridTemplateColumns: `52px repeat(${days.length}, minmax(92px, 1fr)) 18px` }}
       >
         <div className="wk-corner" />
         {days.map((d, i) => {
@@ -556,6 +631,9 @@ export function WeekView() {
             </button>
           );
         })}
+        <div className="wk-next-head" aria-hidden title={`Drop on this strip to move to ${humanDate(dropDays[nextIndex])}`}>
+          ›
+        </div>
         <div className="wk-corner small">all-day</div>
         {days.map((d, dayIndex) => (
           <div key={`ad${d.getTime()}`} className="wk-allday">
@@ -588,6 +666,7 @@ export function WeekView() {
             ))}
           </div>
         ))}
+        <div className="wk-next-allday" aria-hidden />
         <div className="wk-hours" style={{ height }}>
           {hours.map((h) => (
             <div key={h} className="wk-hour" style={{ top: (h * 60 - minMin) / 60 * HOUR_PX }}>
@@ -611,7 +690,7 @@ export function WeekView() {
               onDoubleClick={(e) => {
                 if (e.target !== e.currentTarget) return;
                 const rect = e.currentTarget.getBoundingClientRect();
-                const min = minMin + Math.floor(((e.clientY - rect.top) / HOUR_PX) * 4) * 15;
+                const min = minMin + Math.floor((((e.clientY - rect.top) / HOUR_PX) * 60) / snapMin) * snapMin;
                 openEditor({ type: 'task', draft: { fixedStart: atMinutes(d, min) } });
               }}
             >
@@ -643,7 +722,8 @@ export function WeekView() {
                   title: b.title,
                   color: b.color,
                   dayIndex: i,
-                  startMin: minutesOfDay(b.fullStart),
+                  // Relative to this column: negative for the part of an item that started the evening before.
+                  startMin: minutesOfDay(b.fullStart) - 1440 * (dayNumber(d) - dayNumber(b.fullStart)),
                   durationMin: Math.round((b.fullEnd - b.fullStart) / MINUTE),
                   origStart: b.fullStart,
                   commuteBeforeMin: Math.round((b.commuteBefore ?? 0) / MINUTE),
@@ -709,7 +789,7 @@ export function WeekView() {
                       b.height < 24 ? 'short' : '',
                       b.locked && movable ? 'locked' : '',
                       b.frozen ? 'frozen' : '',
-                      movable && sameDay ? 'movable' : '',
+                      movable ? 'movable' : '',
                       drag?.key === b.key && drag.moved ? 'dragging' : '',
                       pending?.key === b.key ? 'dragging' : '',
                       b.before ? 'c-before' : '',
@@ -732,8 +812,8 @@ export function WeekView() {
                         open();
                       }
                     }}
-                    onPointerDown={movable && sameDay ? (e) => startDrag(e, info, 'move') : undefined}
-                    {...(movable && sameDay ? dragHandlers : {})}
+                    onPointerDown={movable ? (e) => startDrag(e, info, 'move') : undefined}
+                    {...(movable ? dragHandlers : {})}
                   >
                     <span className="blk-title">
                       {b.kind === 'session' && '🔁 '}
@@ -786,6 +866,18 @@ export function WeekView() {
             </div>
           );
         })}
+        <div
+          ref={(el) => {
+            colRefs.current[nextIndex] = el;
+          }}
+          className={['wk-next', drag?.moved ? 'armed' : '', activeGhost?.dayIndex === nextIndex ? 'over' : ''].join(' ')}
+          style={{ height }}
+          data-testid="day-next"
+          title={`Drop an item here to move it to ${WEEKDAYS_LONG[dropDays[nextIndex].getDay()]} ${humanDate(dropDays[nextIndex]).replace(/^\w+ /, '')}`}
+        >
+          <span className="wk-next-label">{isDay ? 'next day ›' : 'next week ›'}</span>
+          {renderGhost(nextIndex)}
+        </div>
       </div>
       {isDay && <EnergyOverview day={anchor} items={items} />}
       </div>

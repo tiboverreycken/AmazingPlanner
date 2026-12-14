@@ -1,4 +1,4 @@
-import { computeAnalytics, formatHours, grainFor } from './analytics';
+import { computeAnalytics, formatHours, grainFor, spentMinutes } from './analytics';
 import { dayEnergy, energyLevel, energyPerDay, planItems } from './energy';
 import { defaultRoutineMeta, defaultTaskMeta, parseDescription, parseEnergy, readTaskMeta, serializeTask, snapshot, metaFromJson, routineSchedulingKey } from './metadata';
 import { emptyModel, type Model, type Occurrence, type Routine, type Task } from './model';
@@ -157,6 +157,25 @@ describe('analytics', () => {
     expect(byPrio.categories[0]).toMatchObject({ key: 'urgent-important', minutes: 120 });
     const byType = computeAnalytics(model(), { from: T(1, 0), to: T(8, 0), now: T(4, 12), settings, groupBy: 'type' });
     expect(byType.categories.map((c) => c.minutes)).toEqual([210, 120]);
+  });
+
+  it('time spent = duration ± logged compensation, per category, bucket and day', () => {
+    const m = model();
+    m.tasks[0].meta.timeLog = [15, 10]; // report: 120 + 25
+    m.tasks[1].meta.timeLog = [-10]; // mail: 30 − 10
+    m.tasks[2].meta.timeLog = [-90]; // shop: never below 0
+    const s = computeAnalytics(m, { from: T(1, 0), to: T(8, 0), now: T(4, 12), settings });
+    expect(spentMinutes({ minutes: 30, timeLog: [-45] })).toBe(0);
+    expect(s.categories.map((c) => [c.name, c.minutes, c.spent])).toEqual([
+      ['Work', 150, 165],
+      ['Health', 120, 120],
+      ['Errand', 60, 0],
+    ]);
+    const work = s.categories[0].key;
+    expect(s.buckets[0].spent[work]).toBe(165);
+    expect(s.dailySpent).toHaveLength(7);
+    expect(s.dailySpent[0].spent).toMatchObject({ [work]: 165 });
+    expect(s.dailySpent[2].spent[work] ?? 0).toBe(0);
   });
 
   it('routine adherence and week rhythm', () => {

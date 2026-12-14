@@ -26,6 +26,8 @@ export interface Category {
   name: string;
   color: string;
   minutes: number;
+  /** Time really spent: duration ± the logged time compensation. */
+  spent: number;
   energy: number;
   count: number;
   done: number;
@@ -39,6 +41,8 @@ export interface Bucket {
   label: string;
   /** Category key -> minutes. */
   minutes: Record<string, number>;
+  /** Category key -> time really spent (duration ± logged compensation). */
+  spent: Record<string, number>;
   totalMin: number;
   energy: number;
   count: number;
@@ -135,6 +139,8 @@ export interface Analytics {
   heat: number[][];
   /** Rated energy per calendar day in the range. */
   dailyEnergy: { day: Date; energy: number }[];
+  /** Time really spent per calendar day in the range (zeros included), per category key. */
+  dailySpent: { day: Date; spent: Record<string, number> }[];
   routines: RoutineStat[];
   estimates: Estimates;
   totals: {
@@ -177,7 +183,7 @@ function bucketsFor(from: Date, to: Date, grain: Grain, weekStartsOn: number): B
         : grain === 'week'
           ? humanDate(cur).replace(/^\w+ /, '')
           : `${MONTHS[cur.getMonth()]} ${String(cur.getFullYear()).slice(2)}`;
-    out.push({ start: cur, end: next, label, minutes: {}, totalMin: 0, energy: 0, count: 0, done: 0 });
+    out.push({ start: cur, end: next, label, minutes: {}, spent: {}, totalMin: 0, energy: 0, count: 0, done: 0 });
     cur = next;
   }
   return out;
@@ -220,7 +226,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     const id = identity(i);
     let c = cats.get(id.key);
     if (!c) {
-      c = { ...id, minutes: 0, energy: 0, count: 0, done: 0, share: 0 };
+      c = { ...id, minutes: 0, spent: 0, energy: 0, count: 0, done: 0, share: 0 };
       cats.set(id.key, c);
     }
     return c;
@@ -231,6 +237,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
   const heat = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
   const quad = new Map(QUADRANTS.map((q) => [q.id, { id: q.id as string, title: q.title, subtitle: q.subtitle, minutes: 0, count: 0, share: 0 }]));
   const energyByDay = new Map<number, number>();
+  const spentByDay = new Map<number, Record<string, number>>();
 
   let minutes = 0;
   let energy = 0;
@@ -243,7 +250,12 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
 
   for (const i of items) {
     const c = catOf(i);
+    const spent = spentMinutes(i);
     c.minutes += i.minutes;
+    c.spent += spent;
+    const sd = spentByDay.get(dayNumber(i.start)) ?? {};
+    sd[c.key] = (sd[c.key] ?? 0) + spent;
+    spentByDay.set(dayNumber(i.start), sd);
     c.count += 1;
     if (i.done) c.done += 1;
     if (i.energy != null) {
@@ -257,6 +269,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     const b = bucketOf(i.start);
     if (b) {
       b.minutes[c.key] = (b.minutes[c.key] ?? 0) + i.minutes;
+      b.spent[c.key] = (b.spent[c.key] ?? 0) + spent;
       b.totalMin += i.minutes;
       b.energy += i.energy ?? 0;
       b.count += 1;
@@ -289,6 +302,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
   const dailyEnergy: Analytics['dailyEnergy'] = [];
   for (let d = startOfDay(from); d < to; d = addDays(d, 1)) dailyEnergy.push({ day: d, energy: energyByDay.get(dayNumber(d)) ?? 0 });
   const energyDays = dailyEnergy.filter((d) => d.energy > 0);
+  const dailySpent = dailyEnergy.map((d) => ({ day: d.day, spent: spentByDay.get(dayNumber(d.day)) ?? {} }));
   const peakDay = energyDays.reduce<{ day: Date; energy: number } | null>((best, d) => (!best || d.energy > best.energy ? d : best), null);
   const budget = settings.dailyEnergyBudget;
 
@@ -337,6 +351,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     quadrants,
     heat,
     dailyEnergy,
+    dailySpent,
     routines,
     estimates,
     totals: {
@@ -382,6 +397,11 @@ const MIN_FOR_INSIGHT = 2;
 const TOLERANCE = 0.1;
 
 const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
+
+/** Time really spent on an item: its duration plus / minus the time logged for it (never below 0). */
+export function spentMinutes(i: Pick<PlanItem, 'minutes' | 'timeLog'>): number {
+  return Math.max(0, i.minutes + sum(i.timeLog ?? []));
+}
 const plusOf = (log: readonly number[] = []) => sum(log.filter((x) => x > 0));
 const minusOf = (log: readonly number[] = []) => -sum(log.filter((x) => x < 0));
 

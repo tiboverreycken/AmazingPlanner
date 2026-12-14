@@ -30,6 +30,8 @@ export function RoutinesView() {
           const occ = occurrencesOf(state.model, r);
           const upcoming = occ.filter((o) => o.end > now && !o.placeholder).slice(0, 5);
           const unplaced = state.issues.filter((i) => i.kind === 'unplaced' && i.itemId === r.id);
+          const sessionIds = new Set(occ.map((o) => o.id));
+          const conflicts = state.issues.filter((i) => i.kind === 'conflict' && !!i.itemId && sessionIds.has(i.itemId));
           const doneCount = occ.filter((o) => o.meta.status === 'done').length;
           return (
             <article key={r.id} className={`routine-card ${r.meta.paused ? 'paused' : ''}`}>
@@ -48,6 +50,11 @@ export function RoutinesView() {
               {unplaced.length > 0 && (
                 <p className="warn-text small">
                   {unplaced.length} session{unplaced.length > 1 ? 's' : ''} couldn't fit – widen the window/days or free some time.
+                </p>
+              )}
+              {conflicts.length > 0 && (
+                <p className="warn-text small">
+                  ⚠ {conflicts.length} session{conflicts.length > 1 ? 's' : ''} overlap{conflicts.length > 1 ? '' : 's'} other items – move one of them or widen the window/days.
                 </p>
               )}
               <ul className="upcoming">
