@@ -49,6 +49,22 @@ export interface Bucket {
   done: number;
 }
 
+/** One item of the "time spent" breakdown: planned ± logged = spent. */
+export interface SpentItem {
+  id: string;
+  title: string;
+  kind: 'task' | 'session';
+  /** Category key (same grouping as the rest of the page). */
+  category: string;
+  color: string;
+  /** The item's duration in the calendar. */
+  planned: number;
+  /** Net logged compensation (+ took longer, − took less). */
+  adjust: number;
+  /** planned + adjust, never below 0. */
+  spent: number;
+}
+
 export interface RoutineStat {
   id: string;
   title: string;
@@ -139,8 +155,8 @@ export interface Analytics {
   heat: number[][];
   /** Rated energy per calendar day in the range. */
   dailyEnergy: { day: Date; energy: number }[];
-  /** Time really spent per calendar day in the range (zeros included), per category key. */
-  dailySpent: { day: Date; spent: Record<string, number> }[];
+  /** Time really spent per calendar day in the range (zeros included), per category key, with the items behind it. */
+  dailySpent: { day: Date; spent: Record<string, number>; items: SpentItem[] }[];
   routines: RoutineStat[];
   estimates: Estimates;
   totals: {
@@ -238,6 +254,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
   const quad = new Map(QUADRANTS.map((q) => [q.id, { id: q.id as string, title: q.title, subtitle: q.subtitle, minutes: 0, count: 0, share: 0 }]));
   const energyByDay = new Map<number, number>();
   const spentByDay = new Map<number, Record<string, number>>();
+  const spentItemsByDay = new Map<number, SpentItem[]>();
 
   let minutes = 0;
   let energy = 0;
@@ -256,6 +273,9 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     const sd = spentByDay.get(dayNumber(i.start)) ?? {};
     sd[c.key] = (sd[c.key] ?? 0) + spent;
     spentByDay.set(dayNumber(i.start), sd);
+    const dayItems = spentItemsByDay.get(dayNumber(i.start)) ?? [];
+    dayItems.push({ id: i.id, title: i.title, kind: i.kind, category: c.key, color: c.color, planned: i.minutes, adjust: sum(i.timeLog ?? []), spent });
+    spentItemsByDay.set(dayNumber(i.start), dayItems);
     c.count += 1;
     if (i.done) c.done += 1;
     if (i.energy != null) {
@@ -302,7 +322,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
   const dailyEnergy: Analytics['dailyEnergy'] = [];
   for (let d = startOfDay(from); d < to; d = addDays(d, 1)) dailyEnergy.push({ day: d, energy: energyByDay.get(dayNumber(d)) ?? 0 });
   const energyDays = dailyEnergy.filter((d) => d.energy > 0);
-  const dailySpent = dailyEnergy.map((d) => ({ day: d.day, spent: spentByDay.get(dayNumber(d.day)) ?? {} }));
+  const dailySpent = dailyEnergy.map((d) => ({ day: d.day, spent: spentByDay.get(dayNumber(d.day)) ?? {}, items: spentItemsByDay.get(dayNumber(d.day)) ?? [] }));
   const peakDay = energyDays.reduce<{ day: Date; energy: number } | null>((best, d) => (!best || d.energy > best.energy ? d : best), null);
   const budget = settings.dailyEnergyBudget;
 

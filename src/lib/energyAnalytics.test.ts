@@ -176,6 +176,9 @@ describe('analytics', () => {
     expect(s.dailySpent).toHaveLength(7);
     expect(s.dailySpent[0].spent).toMatchObject({ [work]: 165 });
     expect(s.dailySpent[2].spent[work] ?? 0).toBe(0);
+    expect(s.dailySpent[0].items.find((i) => i.id === 'report')).toMatchObject({ planned: 120, adjust: 25, spent: 145, category: work });
+    expect(s.dailySpent[0].items.find((i) => i.id === 'mail')).toMatchObject({ planned: 30, adjust: -10, spent: 20 });
+    expect(s.dailySpent[1].items.find((i) => i.id === 'shop')).toMatchObject({ planned: 60, adjust: -90, spent: 0 });
   });
 
   it('routine adherence and week rhythm', () => {

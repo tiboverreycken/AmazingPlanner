@@ -540,6 +540,12 @@ describe('energy, day view, analytics, 24-hour times', () => {
     expect(within(est).getByText('More than planned').parentElement).toHaveTextContent('+35m');
     expect(within(est).getByText('Needs continuing', { selector: '.st-label' }).parentElement).toHaveTextContent('1 / 1');
     expect(within(est).getByRole('table', { name: 'Estimates by label' })).toHaveTextContent('Studies');
+    // time spent: planned ± logged = spent, per day and per item
+    const perDay = screen.getByRole('region', { name: 'Time spent per day' });
+    expect(perDay).toHaveTextContent('Thesis chapter');
+    const row = within(perDay).getByText('Thesis chapter').closest('li')!;
+    expect(row.querySelector('.ss-adjust')).toHaveTextContent('+ 35m');
+    expect(row.querySelector('.ss-adjust')).toHaveClass('tl-more');
   });
 
   it('time fields use the 24-hour clock', async () => {

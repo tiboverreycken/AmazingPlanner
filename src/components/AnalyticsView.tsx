@@ -246,6 +246,26 @@ function EstimatesSection({ a, grainNoun }: { a: Analytics; grainNoun: string })
 
 const SPENT_FILTER_KEY = 'planner.spentFilter';
 
+/** "2h − 5m = 1h 55m": planned, the logged compensation, and the time really spent. */
+function SpentSum({ planned, adjust, spent }: { planned: number; adjust: number; spent: number }) {
+  return (
+    <span className="spent-sum">
+      <span className="ss-planned" title="Planned">
+        {formatHours(planned)}
+      </span>
+      <span className={`ss-adjust ${adjust > 0 ? 'tl-more' : adjust < 0 ? 'tl-less' : 'muted'}`} title="Logged">
+        {adjust > 0 ? '+' : adjust < 0 ? '−' : '±'} {adjust === 0 ? '0' : formatHours(Math.abs(adjust))}
+      </span>
+      <span className="ss-eq" aria-hidden>
+        =
+      </span>
+      <strong className="ss-spent" title="Spent">
+        {formatHours(spent)}
+      </strong>
+    </span>
+  );
+}
+
 function readSpentFilter(): Partial<Record<GroupBy, string[]>> {
   try {
     const v = JSON.parse(localStorage.getItem(SPENT_FILTER_KEY) ?? '{}') as unknown;
@@ -273,6 +293,20 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
   const active = perDay.filter((d) => d.min > 0);
   const busiest = active.reduce<{ day: Date; min: number } | null>((b, d) => (!b || d.min > b.min ? d : b), null);
   const what = a.groupBy === 'label' ? 'labels' : a.groupBy === 'priority' ? 'priorities' : 'types';
+  const adjust = total - planned;
+  // Per day, only the items of the categories shown.
+  const days = a.dailySpent
+    .map((d) => {
+      const items = d.items.filter((i) => keys.includes(i.category));
+      return {
+        day: d.day,
+        items,
+        planned: items.reduce((t, i) => t + i.planned, 0),
+        spent: items.reduce((t, i) => t + i.spent, 0),
+      };
+    })
+    .filter((d) => d.items.length > 0)
+    .map((d) => ({ ...d, adjust: d.spent - d.planned }));
 
   const columns: Column[] = a.buckets.map((b) => ({
     key: String(b.start.getTime()),
@@ -320,7 +354,7 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
           value={formatHours(total)}
           sub={
             <>
-              <span className={total > planned ? 'tl-more' : total < planned ? 'tl-less' : ''}>{signedMin(total - planned)}</span> vs {formatHours(planned)} planned
+              {formatHours(planned)} planned <span className={adjust > 0 ? 'tl-more' : adjust < 0 ? 'tl-less' : ''}>{signedMin(adjust)}</span> logged
             </>
           }
         />
@@ -333,36 +367,41 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
       ) : (
         <ColumnChart columns={columns} formatTick={hoursTick} ariaLabel={`Hours spent per ${grainNoun}`} />
       )}
-      <details className="table-view">
-        <summary>Show per day</summary>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Day</th>
-                {shown.map((c) => (
-                  <th key={c.key}>{c.name}</th>
-                ))}
-                <th>Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {a.dailySpent
-                .filter((d) => sumOf(d.spent) > 0)
-                .map((d) => (
-                  <tr key={d.day.getTime()}>
-                    <td>{humanDate(d.day)}</td>
-                    {shown.map((c) => (
-                      <td key={c.key}>{d.spent[c.key] ? formatHours(d.spent[c.key]) : ''}</td>
+      <section className="spent-days" aria-label="Time spent per day">
+        <h4>Per day</h4>
+        {days.length === 0 ? (
+          <p className="muted small">No items in this period.</p>
+        ) : (
+          <ul>
+            {days.map((d) => (
+              <li key={d.day.getTime()}>
+                <details>
+                  <summary>
+                    <span className="sd-day">{humanDate(d.day)}</span>
+                    <SpentSum planned={d.planned} adjust={d.adjust} spent={d.spent} />
+                  </summary>
+                  <ul className="sd-items">
+                    {d.items.map((i) => (
+                      <li key={i.id}>
+                        <span className="swatch-dot" style={{ background: i.color }} aria-hidden />
+                        <span className="sd-title" title={i.title}>
+                          {i.kind === 'session' && '🔁 '}
+                          {i.title}
+                        </span>
+                        <SpentSum planned={i.planned} adjust={i.adjust} spent={i.spent} />
+                      </li>
                     ))}
-                    <td>{formatHours(sumOf(d.spent))}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-      <p className="hint">Time spent = each item's duration, plus or minus the time you logged for it. Pick {what} above to count only those.</p>
+                  </ul>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <p className="hint">
+        Time spent = each item's planned duration, plus or minus the time you logged for it (+5m, −10m …). Open a day to see its items. Pick {what} above to count only
+        those.
+      </p>
     </section>
   );
 }
