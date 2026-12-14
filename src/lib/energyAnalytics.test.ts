@@ -173,12 +173,22 @@ describe('analytics', () => {
     ]);
     const work = s.categories[0].key;
     expect(s.buckets[0].spent[work]).toBe(165);
+    expect(s.buckets[0].spentPlanned[work]).toBe(150);
     expect(s.dailySpent).toHaveLength(7);
     expect(s.dailySpent[0].spent).toMatchObject({ [work]: 165 });
     expect(s.dailySpent[2].spent[work] ?? 0).toBe(0);
     expect(s.dailySpent[0].items.find((i) => i.id === 'report')).toMatchObject({ planned: 120, adjust: 25, spent: 145, category: work });
     expect(s.dailySpent[0].items.find((i) => i.id === 'mail')).toMatchObject({ planned: 30, adjust: -10, spent: 20 });
     expect(s.dailySpent[1].items.find((i) => i.id === 'shop')).toMatchObject({ planned: 60, adjust: -90, spent: 0 });
+  });
+
+  it('time spent uses the set duration, not an event cut short by marking it done early', () => {
+    const m = model();
+    const mail = m.tasks[1]; // 30 min set out, marked done after 10 min
+    mail.meta = { ...mail.meta, status: 'done', timeLog: [-5] };
+    mail.end = new Date(mail.start!.getTime() + 10 * 60000);
+    const s = computeAnalytics(m, { from: T(1, 0), to: T(8, 0), now: T(4, 12), settings });
+    expect(s.dailySpent[0].items.find((i) => i.id === 'mail')).toMatchObject({ planned: 30, adjust: -5, spent: 25 });
   });
 
   it('routine adherence and week rhythm', () => {

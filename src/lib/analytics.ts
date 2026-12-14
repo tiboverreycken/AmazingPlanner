@@ -43,6 +43,8 @@ export interface Bucket {
   minutes: Record<string, number>;
   /** Category key -> time really spent (duration ± logged compensation). */
   spent: Record<string, number>;
+  /** Category key -> set-out duration behind `spent` (so spent − planned = the logged correction). */
+  spentPlanned: Record<string, number>;
   totalMin: number;
   energy: number;
   count: number;
@@ -57,7 +59,7 @@ export interface SpentItem {
   /** Category key (same grouping as the rest of the page). */
   category: string;
   color: string;
-  /** The item's duration in the calendar. */
+  /** The duration it was set out for (a task's own duration, even when it was marked done early). */
   planned: number;
   /** Net logged compensation (+ took longer, − took less). */
   adjust: number;
@@ -199,7 +201,7 @@ function bucketsFor(from: Date, to: Date, grain: Grain, weekStartsOn: number): B
         : grain === 'week'
           ? humanDate(cur).replace(/^\w+ /, '')
           : `${MONTHS[cur.getMonth()]} ${String(cur.getFullYear()).slice(2)}`;
-    out.push({ start: cur, end: next, label, minutes: {}, spent: {}, totalMin: 0, energy: 0, count: 0, done: 0 });
+    out.push({ start: cur, end: next, label, minutes: {}, spent: {}, spentPlanned: {}, totalMin: 0, energy: 0, count: 0, done: 0 });
     cur = next;
   }
   return out;
@@ -274,7 +276,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     sd[c.key] = (sd[c.key] ?? 0) + spent;
     spentByDay.set(dayNumber(i.start), sd);
     const dayItems = spentItemsByDay.get(dayNumber(i.start)) ?? [];
-    dayItems.push({ id: i.id, title: i.title, kind: i.kind, category: c.key, color: c.color, planned: i.minutes, adjust: sum(i.timeLog ?? []), spent });
+    dayItems.push({ id: i.id, title: i.title, kind: i.kind, category: c.key, color: c.color, planned: setDuration(i), adjust: sum(i.timeLog ?? []), spent });
     spentItemsByDay.set(dayNumber(i.start), dayItems);
     c.count += 1;
     if (i.done) c.done += 1;
@@ -290,6 +292,7 @@ export function computeAnalytics(model: Model, opts: { from: Date; to: Date; now
     if (b) {
       b.minutes[c.key] = (b.minutes[c.key] ?? 0) + i.minutes;
       b.spent[c.key] = (b.spent[c.key] ?? 0) + spent;
+      b.spentPlanned[c.key] = (b.spentPlanned[c.key] ?? 0) + setDuration(i);
       b.totalMin += i.minutes;
       b.energy += i.energy ?? 0;
       b.count += 1;
@@ -418,9 +421,17 @@ const TOLERANCE = 0.1;
 
 const sum = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
 
-/** Time really spent on an item: its duration plus / minus the time logged for it (never below 0). */
-export function spentMinutes(i: Pick<PlanItem, 'minutes' | 'timeLog'>): number {
-  return Math.max(0, i.minutes + sum(i.timeLog ?? []));
+/**
+ * The duration an item was set out for: a task's own duration (not its calendar event, which is cut short
+ * when it is marked done early), a session's event length.
+ */
+export function setDuration(i: Pick<PlanItem, 'minutes' | 'plannedMin'>): number {
+  return i.plannedMin ?? i.minutes;
+}
+
+/** Time really spent on an item: its set duration plus / minus the time logged for it (never below 0). */
+export function spentMinutes(i: Pick<PlanItem, 'minutes' | 'plannedMin' | 'timeLog'>): number {
+  return Math.max(0, setDuration(i) + sum(i.timeLog ?? []));
 }
 const plusOf = (log: readonly number[] = []) => sum(log.filter((x) => x > 0));
 const minusOf = (log: readonly number[] = []) => -sum(log.filter((x) => x < 0));

@@ -288,7 +288,8 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
 
   const sumOf = (rec: Record<string, number>) => keys.reduce((t, k) => t + (rec[k] ?? 0), 0);
   const total = shown.reduce((t, c) => t + c.spent, 0);
-  const planned = shown.reduce((t, c) => t + c.minutes, 0);
+  // Set-out durations (not calendar lengths cut short by marking a task done early).
+  const planned = a.dailySpent.reduce((t, d) => t + d.items.reduce((u, i) => u + (keys.includes(i.category) ? i.planned : 0), 0), 0);
   const perDay = a.dailySpent.map((d) => ({ day: d.day, min: sumOf(d.spent) }));
   const active = perDay.filter((d) => d.min > 0);
   const busiest = active.reduce<{ day: Date; min: number } | null>((b, d) => (!b || d.min > b.min ? d : b), null);
@@ -315,13 +316,19 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
     tooltip: (
       <>
         <strong>{a.grain === 'day' ? humanDate(b.start) : a.grain === 'week' ? `Week of ${humanDate(b.start)}` : b.label}</strong>
-        <span>{formatHours(sumOf(b.spent))} spent</span>
+        <span className="tip-row tip-spent">
+          <span className="tip-name">Total</span>
+          <SpentSum planned={sumOf(b.spentPlanned)} adjust={sumOf(b.spent) - sumOf(b.spentPlanned)} spent={sumOf(b.spent)} />
+        </span>
         {shown
-          .filter((c) => (b.spent[c.key] ?? 0) > 0)
+          .filter((c) => (b.spentPlanned[c.key] ?? 0) > 0 || (b.spent[c.key] ?? 0) > 0)
           .map((c) => (
-            <span key={c.key} className="tip-row">
-              <span className="swatch-dot" style={{ background: c.color }} aria-hidden />
-              {c.name}: {formatHours(b.spent[c.key])}
+            <span key={c.key} className="tip-row tip-spent">
+              <span className="tip-name">
+                <span className="swatch-dot" style={{ background: c.color }} aria-hidden />
+                {c.name}
+              </span>
+              <SpentSum planned={b.spentPlanned[c.key] ?? 0} adjust={(b.spent[c.key] ?? 0) - (b.spentPlanned[c.key] ?? 0)} spent={b.spent[c.key] ?? 0} />
             </span>
           ))}
       </>
@@ -399,7 +406,7 @@ function SpentSection({ a, grainNoun }: { a: Analytics; grainNoun: string }) {
         )}
       </section>
       <p className="hint">
-        Time spent = each item's planned duration, plus or minus the time you logged for it (+5m, −10m …). Open a day to see its items. Pick {what} above to count only
+        Time spent = each item's set duration (even when you marked it done early), plus or minus the time you logged for it (+5m, −10m …). Open a day to see its items. Pick {what} above to count only
         those.
       </p>
     </section>

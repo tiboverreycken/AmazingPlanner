@@ -602,3 +602,10 @@ input.time-input, .field input.time-input, .dt input.time-input { width: 72px; m
 .sd-items .sd-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spent-sum { display: inline-grid; grid-template-columns: 64px 64px 12px 64px; align-items: baseline; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spent-sum .ss-eq { text-align: center; color: var(--muted); }
+/* Time spent tooltip: one "planned ± logged = spent" line per category (light colours on the dark tooltip). */
+.chart-tip .tip-spent { display: flex; justify-content: space-between; gap: 14px; }
+.chart-tip .tip-spent .tip-name { display: inline-flex; align-items: center; gap: 6px; }
+.chart-tip .spent-sum { grid-template-columns: 58px 58px 12px 58px; }
+.chart-tip .spent-sum .tl-more { color: #6fdc93; }
+.chart-tip .spent-sum .tl-less { color: #ff8a8a; }
+.chart-tip .spent-sum .muted, .chart-tip .spent-sum .ss-eq { color: rgba(255, 255, 255, 0.6); }
